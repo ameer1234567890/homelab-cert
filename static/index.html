@@ -66,6 +66,11 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);display:grid;gap:8px;z-index:9}
 #toast div{background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:8px;font-size:.9rem}
 #toast .e{background:var(--bad);color:#fff}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);padding:22px 24px;width:min(440px,92vw);box-shadow:0 20px 60px #0007}
+dialog::backdrop{background:#000a}
+dialog h2{margin:0 0 8px}
+dialog p{margin:0 0 14px;color:var(--mute);font-size:.92rem}
+dialog .danger:not(:disabled){background:var(--bad);color:#fff;border-color:var(--bad)}
 .empty{color:var(--mute);padding:18px 0 4px}
 @media(max-width:700px){.row{grid-template-columns:1fr}header{padding:12px 16px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -79,6 +84,7 @@ summary{list-style:none}summary::-webkit-details-marker{display:none}
 </header>
 <main id="app"></main>
 <div id="toast"></div>
+<dialog id="dlg"></dialog>
 <script>
 const $=s=>document.querySelector(s), app=$("#app");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -164,12 +170,31 @@ const form=()=>({webhook_url:$("#wh").value,chat_id:$("#ch").value,thresholds:th
 const saveSet=()=>run(async()=>{await api("settings","PUT",form());await load()},"Settings saved");
 const testHook=()=>run(async()=>{await api("settings","PUT",form());await api("settings/test","POST")},"Test message sent");
 const mkRoot=()=>run(async()=>{await api("root","POST",{name:$("#rn").value,years:$("#ry").value,key_type:$("#rk").value});await load()},"Root CA created");
-const regen=()=>{if(!confirm(`Regenerate the root CA?\n\nAll ${S.certs.length} certificate(s) are reissued under the new root, and every device must trust the new root certificate.`))return;
+function typed(title,msg,word,label){
+  return new Promise(res=>{
+    const d=$("#dlg");let ok=false;
+    d.innerHTML=`<form method="dialog"><h2>${esc(title)}</h2><p>${msg}</p>
+      <label for="tw">Type <b class="mono">${word}</b> to confirm</label>
+      <input id="tw" class="mono" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="actions"><button type="button" id="tc">Cancel</button><button class="danger" id="tgo" disabled>${esc(label)}</button></div></form>`;
+    const inp=$("#tw"),go=$("#tgo");
+    inp.oninput=()=>{go.disabled=inp.value!==word};
+    $("#tc").onclick=()=>d.close();
+    d.querySelector("form").onsubmit=e=>{e.preventDefault();if(inp.value===word){ok=true;d.close()}};
+    d.onclose=()=>res(ok);
+    d.showModal();inp.focus();
+  });
+}
+const regen=async()=>{
+  if(!await typed("Regenerate root CA",`All <b>${S.certs.length}</b> certificate(s) are reissued under the new root with new keys, and every device must trust the new root certificate.`,"REGENERATE","Regenerate"))return;
   run(async()=>{await api("root","POST",{name:S.root.name,years:Math.round(S.root.days/365),key_type:S.root.kt,confirm:true});await load()},"Root CA regenerated")};
 const mkCert=()=>run(async()=>{await api("certs","POST",{name:$("#cn").value,sans:$("#cs").value,days:$("#cd").value,key_type:$("#ck").value});await load()},"Certificate created");
-const renew=(id,n)=>{if(!confirm(`Renew the certificate for ${n}?\n\nThis issues a new certificate and a new private key. The old files are replaced here, so download the new ones and install them on your server.`))return;
+const renew=async(id,n)=>{
+  if(!await typed("Renew certificate",`Renew the certificate for <b>${esc(n)}</b>? This issues a new certificate and a new private key. Download the new files and install them on your server.`,"RENEW","Renew"))return;
   run(async()=>{await api(`certs/${id}/renew`,"POST");await load()},"Certificate renewed (new key)")};
-const del=(id,n)=>{if(confirm(`Delete the certificate for ${n}?`))run(async()=>{await api(`certs/${id}`,"DELETE");await load()},"Certificate deleted")};
+const del=async(id,n)=>{
+  if(!await typed("Delete certificate",`Permanently delete the certificate and private key for <b>${esc(n)}</b>? This cannot be undone.`,"DELETE","Delete"))return;
+  run(async()=>{await api(`certs/${id}`,"DELETE");await load()},"Certificate deleted")};
 
 // close download menus on outside click, Escape, or choosing an item
 const closeMenus=except=>document.querySelectorAll("details[open]").forEach(d=>{if(d!==except)d.open=false});
