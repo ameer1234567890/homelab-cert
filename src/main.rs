@@ -30,6 +30,8 @@ use std::{
 use subtle::ConstantTimeEq;
 use time::OffsetDateTime;
 
+const VERSION: &str = match option_env!("APP_VERSION") { Some(v) => v, None => "dev" };
+
 type R<T> = Result<T, String>;
 fn es<E: ToString>(e: E) -> String { e.to_string() }
 fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) }
@@ -316,6 +318,7 @@ async fn state(State(st): State<AppState>) -> Json<Value> {
     certs.sort_by_key(|c| c.not_after);
     Json(json!({
         "user": st.user,
+        "version": VERSION,
         "root": d.root.as_ref().map(view),
         "settings": d.settings,
         "certs": certs.into_iter().map(view).collect::<Vec<_>>(),
@@ -505,6 +508,6 @@ async fn main() {
 
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await.expect("cannot bind port");
-    println!("homelab-cert listening on :{port}");
+    println!("homelab-cert {VERSION} listening on :{port}");
     axum::serve(listener, app).with_graceful_shutdown(shutdown()).await.expect("server error");
 }

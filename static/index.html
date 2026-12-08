@@ -71,6 +71,8 @@ dialog::backdrop{background:#000a}
 dialog h2{margin:0 0 8px}
 dialog p{margin:0 0 14px;color:var(--mute);font-size:.92rem}
 dialog .danger:not(:disabled){background:var(--bad);color:#fff;border-color:var(--bad)}
+footer{text-align:center;color:var(--mute);font-size:.85rem;padding:0 16px 28px}
+footer a{color:inherit}
 .empty{color:var(--mute);padding:18px 0 4px}
 @media(max-width:700px){.row{grid-template-columns:1fr}header{padding:12px 16px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -83,6 +85,7 @@ dialog .danger:not(:disabled){background:var(--bad);color:#fff;border-color:var(
   <button class="small" id="out" hidden onclick="logout()">Sign out</button>
 </header>
 <main id="app"></main>
+<footer id="ver" hidden></footer>
 <div id="toast"></div>
 <dialog id="dlg"></dialog>
 <script>
@@ -108,7 +111,7 @@ async function api(p,method="GET",body){
 const run=async(fn,ok)=>{document.body.style.cursor="progress";try{await fn();if(ok)toast(ok)}catch(e){toast(e.message,true)}finally{document.body.style.cursor=""}};
 
 function showLogin(){
-  $("#out").hidden=true;
+  $("#out").hidden=true;$("#ver").hidden=true;
   app.innerHTML=`<section class="login"><h2>Sign in</h2><p class="hint">Use the credentials set in your docker compose file.</p>
   <form onsubmit="login(event)"><div><label for="u">Username</label><input id="u" autocomplete="username" required autofocus></div>
   <div><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required></div>
@@ -117,7 +120,12 @@ function showLogin(){
 const login=e=>{e.preventDefault();run(async()=>{await api("login","POST",{username:$("#u").value,password:$("#p").value});await load()})};
 const logout=()=>run(async()=>{await api("logout","POST");showLogin()});
 
-async function load(){S=await api("state");ths=[...S.settings.thresholds];$("#out").hidden=false;render()}
+async function load(){S=await api("state");ths=[...S.settings.thresholds];$("#out").hidden=false;setVer();render()}
+function setVer(){
+  const v=S.version||"dev",f=$("#ver"),t=`homelab-cert ${esc(v)}`;
+  f.innerHTML=/^v?\d+\.\d+/.test(v)?`<a href="https://github.com/ameer1234567890/homelab-cert/releases/tag/${encodeURIComponent(v)}" target="_blank" rel="noopener">${t}</a>`:t;
+  f.hidden=false;
+}
 
 function gauge(c){
   const pct=Math.max(0,Math.min(100,c.days_left/Math.max(c.days,1)*100));

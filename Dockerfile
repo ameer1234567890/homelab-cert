@@ -11,6 +11,7 @@ WORKDIR /home/rust/src
 COPY --chown=rust:rust Cargo.toml ./
 COPY --chown=rust:rust src src
 COPY --chown=rust:rust static static
+ARG APP_VERSION=dev
 RUN cargo build --release
 
 FROM scratch
