@@ -9,6 +9,7 @@ services:
       # Change these! Or put them in a .env file next to this compose file.
       HOMELAB_CERT_USER: ${HOMELAB_CERT_USER:-admin}
       HOMELAB_CERT_PASSWORD: ${HOMELAB_CERT_PASSWORD:-changeme}
+      HOMELAB_CERT_PUBLIC_ROOT: ${HOMELAB_CERT_PUBLIC_ROOT:-true}   # serve the root cert at /ca.crt without login
       TZ: ${TZ:-UTC}
     volumes:
       - homelab-cert-data:/data   # root CA, certs, settings (back this up)

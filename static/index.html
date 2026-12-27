@@ -111,7 +111,7 @@ async function api(p,method="GET",body){
 const run=async(fn,ok)=>{document.body.style.cursor="progress";try{await fn();if(ok)toast(ok)}catch(e){toast(e.message,true)}finally{document.body.style.cursor=""}};
 
 function showLogin(){
-  $("#out").hidden=true;$("#ver").hidden=true;
+  $("#out").hidden=true;loginFooter();
   app.innerHTML=`<section class="login"><h2>Sign in</h2><p class="hint">Use the credentials set in your docker compose file.</p>
   <form onsubmit="login(event)"><div><label for="u">Username</label><input id="u" autocomplete="username" required autofocus></div>
   <div><label for="p">Password</label><input id="p" type="password" autocomplete="current-password" required></div>
@@ -121,9 +121,17 @@ const login=e=>{e.preventDefault();run(async()=>{await api("login","POST",{usern
 const logout=()=>run(async()=>{await api("logout","POST");showLogin()});
 
 async function load(){S=await api("state");ths=[...S.settings.thresholds];$("#out").hidden=false;setVer();render()}
+function copyCa(){
+  const t=location.origin+"/ca.crt",done=()=>toast("Link copied");
+  if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done,()=>toast("Copy failed",true));return}
+  const a=document.createElement("textarea");a.value=t;a.style.cssText="position:fixed;opacity:0";document.body.append(a);a.select();
+  let ok=false;try{ok=document.execCommand("copy")}catch(e){}a.remove();ok?done():toast("Copy failed",true);
+}
+const REPO="https://github.com/ameer1234567890/homelab-cert";
+function loginFooter(){const f=$("#ver");f.innerHTML=`<a href="${REPO}" target="_blank" rel="noopener">homelab-cert</a>`;f.hidden=false}
 function setVer(){
   const v=S.version||"dev",f=$("#ver"),t=`homelab-cert ${esc(v)}`;
-  f.innerHTML=/^v?\d+\.\d+/.test(v)?`<a href="https://github.com/ameer1234567890/homelab-cert/releases/tag/${encodeURIComponent(v)}" target="_blank" rel="noopener">${t}</a>`:t;
+  f.innerHTML=/^v?\d+\.\d+/.test(v)?`<a href="${REPO}/releases/tag/${encodeURIComponent(v)}" target="_blank" rel="noopener">${t}</a>`:t;
   f.hidden=false;
 }
 
@@ -139,7 +147,7 @@ function render(){
   const rootHtml=r?`
     <div class="row" style="border:0;padding:8px 0 0"><div><b>${esc(r.name)}</b><div class="sans">${r.kt==="ec"?"ECDSA P-256":"RSA 4096"} &middot; signs every certificate below</div></div>${gauge(r)}
     <div class="actions" style="margin:0"><a class="btn primary" href="/api/certs/${r.id}/download/cert">Download root certificate</a><a class="btn" href="/api/certs/${r.id}/download/key" onclick="return confirm('The root private key can sign certificates that all your devices will trust.\\n\\nStore it somewhere safe and never share it. Download it?')">Download root key</a><button class="danger" onclick="regen()">Regenerate</button></div></div>
-    <p class="hint" style="margin:14px 0 0">Install the root certificate in the trust store of each device that should trust your servers.</p>`:`
+    <p class="hint" style="margin:14px 0 0">Install the root certificate in the trust store of each device that should trust your servers.${S.public_root?` Devices can also download it without signing in: <a class="mono" href="/ca.crt">${esc(location.origin)}/ca.crt</a> <button class="small" onclick="copyCa()">Copy link</button>`:""}</p>`:`
     <p class="hint">Create the root certificate once. It signs a certificate for each of your servers.</p>
     <div class="grid"><div><label>Name</label><input id="rn" value="Homelab Root CA"></div>
     <div><label>Valid for (years)</label><input id="ry" type="number" min="1" max="30" value="10"></div>

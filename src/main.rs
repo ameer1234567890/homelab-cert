@@ -64,7 +64,7 @@ impl Default for Settings {
 #[serde(default)]
 struct Data { next_id: u64, root: Option<Cert>, certs: Vec<Cert>, settings: Settings, sent: Vec<(u64, i64)> }
 
-struct Inner { d: Mutex<Data>, path: PathBuf, user: String, pass: String, secret: Vec<u8> }
+struct Inner { d: Mutex<Data>, path: PathBuf, user: String, pass: String, secret: Vec<u8>, public_root: bool }
 #[derive(Clone)]
 struct AppState(Arc<Inner>);
 impl Deref for AppState { type Target = Inner; fn deref(&self) -> &Inner { &self.0 } }
@@ -297,6 +297,22 @@ async fn auth(State(st): State<AppState>, req: Request, next: Next) -> Response 
 // ---------- handlers ----------
 async fn index() -> Html<&'static str> { Html(include_str!("../static/index.html")) }
 
+/// Unauthenticated: the root certificate is public by nature, so devices can fetch it to trust it.
+async fn ca_download(State(st): State<AppState>) -> Response {
+    let pem = if st.public_root { st.lock().root.as_ref().map(|r| r.cert.clone()) } else { None };
+    match pem {
+        Some(p) => (
+            [
+                (header::CONTENT_TYPE, "application/x-x509-ca-cert".to_string()),
+                (header::CONTENT_DISPOSITION, "attachment; filename=\"root-ca.crt\"".to_string()),
+            ],
+            p,
+        )
+            .into_response(),
+        None => ApiErr(StatusCode::NOT_FOUND, "Not found".into()).into_response(),
+    }
+}
+
 async fn login(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
     let (u, p) = (sv(&b, "username", ""), sv(&b, "password", ""));
     let ok = bool::from(u.as_bytes().ct_eq(st.user.as_bytes()) & p.as_bytes().ct_eq(st.pass.as_bytes()));
@@ -319,6 +335,7 @@ async fn state(State(st): State<AppState>) -> Json<Value> {
     Json(json!({
         "user": st.user,
         "version": VERSION,
+        "public_root": st.public_root,
         "root": d.root.as_ref().map(view),
         "settings": d.settings,
         "certs": certs.into_iter().map(view).collect::<Vec<_>>(),
@@ -473,7 +490,11 @@ async fn main() {
         Ok(s) => serde_json::from_str(&s).expect("homelab-cert.json is corrupt; fix or remove it"),
         Err(_) => Data::default(),
     };
-    let st = AppState(Arc::new(Inner { d: Mutex::new(data), path, user, pass, secret }));
+    let public_root = !matches!(
+        std::env::var("HOMELAB_CERT_PUBLIC_ROOT").map(|v| v.to_lowercase()).as_deref(),
+        Ok("false") | Ok("0") | Ok("no")
+    );
+    let st = AppState(Arc::new(Inner { d: Mutex::new(data), path, user, pass, secret, public_root }));
 
     let st2 = st.clone();
     tokio::spawn(async move {
@@ -501,6 +522,7 @@ async fn main() {
         .layer(from_fn_with_state(st.clone(), auth));
     let app = Router::new()
         .route("/", get(index))
+        .route("/ca.crt", get(ca_download))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .merge(api)
