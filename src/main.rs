@@ -62,7 +62,8 @@ impl Default for Settings {
 }
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
-struct Status { last_check: Option<i64>, last_notified: Option<i64>, last_notified_count: u64, last_error: Option<String>, last_error_at: Option<i64> }
+struct Status { last_check: Option<i64>, last_notified: Option<i64>, last_notified_count: u64, last_error: Option<String>, last_error_at: Option<i64>,
+    consecutive_failures: u32, next_retry_at: Option<i64>, failing_since: Option<i64>, failure_alerted: bool }
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 struct Data { next_id: u64, root: Option<Cert>, certs: Vec<Cert>, settings: Settings, sent: Vec<(u64, i64)>, status: Status }
@@ -689,10 +690,11 @@ async fn main() {
             let due = {
                 let d = st2.lock();
                 let iv = d.settings.check_interval_minutes.max(1) as i64 * 60;
-                match d.status.next_retry_at {
+                let due = match d.status.next_retry_at {
                     Some(t) if d.status.consecutive_failures > 0 => now() >= t,
                     _ => d.status.last_check.map_or(true, |t| now() - t >= iv),
-                }
+                };
+                due
             };
             if due {
                 let s = st2.clone();
