@@ -165,6 +165,10 @@ function trustRender(){
   $("#tabs").innerHTML=TRUST.map(([k,n])=>`<button class="tab small" role="tab" aria-selected="${k===trustTab}" onclick="trustTab='${k}';trustRender()">${n}</button>`).join("");
   t.innerHTML=trustInner();
 }
+const IVS=[5,15,30,60,180,360,720,1440];
+const ivText=m=>m%1440===0?(m===1440?"day":m/1440+" days"):m%60===0?(m===60?"hour":m/60+" hours"):m+" min";
+const ivOptions=c=>{c=c||60;return[...new Set([...IVS,c])].sort((a,b)=>a-b).map(m=>`<option value="${m}" ${m===c?"selected":""}>Every ${ivText(m)}</option>`).join("")};
+const checkNow=()=>run(async()=>{await api("settings","PUT",form());try{const r=await api("check","POST");toast(r.notified?`Notification sent for ${r.notified} certificate(s)`:"Checked: nothing is due")}finally{await load()}});
 function ago(ts){
   const d=Math.max(0,Math.floor(Date.now()/1000-ts));
   if(d<60)return"just now";if(d<3600)return Math.floor(d/60)+" min ago";
@@ -174,7 +178,7 @@ const when=ts=>ts?`<span title="${esc(new Date(ts*1000).toLocaleString())}" styl
 function statusHtml(){
   const st=S.status||{},s=S.settings,on=s.enabled&&s.webhook_url.trim();
   const row=(k,v,c="")=>`<div class="srow"><span>${k}</span><b class="${c}">${v}</b></div>`;
-  return row("Checks",on?"Running hourly":"Off (turn notifications on and add a webhook URL)")
+  return row("Checks",on?`Running every ${ivText(s.check_interval_minutes||60)}`:"Off (turn notifications on and add a webhook URL)")
     +row("Last check",st.last_check?when(st.last_check):on?"Not yet (first check runs shortly after start)":"Never")
     +row("Last notification",st.last_notified?`${when(st.last_notified)} &middot; ${st.last_notified_count} certificate(s)`:"Never")
     +row("Last error",st.last_error?`${esc(st.last_error)} &middot; ${when(st.last_error_at)}`:"None",st.last_error?"err":"good");
@@ -232,21 +236,22 @@ function render(){
       <div class="full"><label>Extra names and IPs (space or comma separated)</label><textarea id="cs" placeholder="nas 192.168.1.20 *.nas.home.lan"></textarea></div></div>
       <div class="actions"><button class="primary" onclick="mkCert()">Create certificate</button></div></div>
     ${rows||`<p class="empty">${r?"No certificates yet. Create one for your first server.":"Create the root CA first."}</p>`}</section>
-  <section><h2>Expiry notifications</h2><p class="hint">Get a message when a certificate (or the root) reaches one of these thresholds, and again when it expires. Checked hourly.</p>
+  <section><h2>Expiry notifications</h2><p class="hint">Get a message when a certificate (or the root) reaches one of these thresholds, and again when it expires. Checks run on the interval below.</p>
     <div class="status" id="status">${statusHtml()}</div>
     <label class="switch" style="margin-bottom:14px"><input type="checkbox" id="en" ${s.enabled?"checked":""}><span class="t"></span>Notifications on</label>
     <div class="grid"><div class="full"><label>Webhook URL</label><input id="wh" class="mono" value="${esc(s.webhook_url)}" placeholder="https://api.telegram.org/bot<token>" autocomplete="off"></div>
-    <div><label>Telegram chat ID (Telegram only)</label><input id="ch" class="mono" value="${esc(s.chat_id)}" placeholder="123456789"></div></div>
+    <div><label>Telegram chat ID (Telegram only)</label><input id="ch" class="mono" value="${esc(s.chat_id)}" placeholder="123456789"></div>
+    <div><label>Check interval</label><select id="iv">${ivOptions(s.check_interval_minutes)}</select></div></div>
     <p class="hint" style="margin-top:8px">Telegram: paste your bot URL and chat ID. Any other URL receives a JSON POST with <span class="mono">text</span>, <span class="mono">content</span> and <span class="mono">message</span> fields, so Slack and Discord webhooks work.</p>
     <label style="margin-top:12px">Notify when this many days remain</label><div class="chips" id="chips"></div>
     <div class="add"><input id="nt" type="number" min="1" max="3650" placeholder="Days" onkeydown="if(event.key==='Enter')addTh()"><button onclick="addTh()">Add</button></div>
-    <div class="actions"><button class="primary" onclick="saveSet()">Save settings</button><button onclick="testHook()">Send test message</button></div></section>`;
+    <div class="actions"><button class="primary" onclick="saveSet()">Save settings</button><button onclick="checkNow()">Check now</button><button onclick="testHook()">Send test message</button></div></section>`;
   chips();trustRender();
 }
 const chips=()=>{$("#chips").innerHTML=ths.length?ths.map(t=>`<span class="chip">${t} days<button aria-label="Remove ${t} days" onclick="rmTh(${t})">&times;</button></span>`).join(""):`<span class="hint">No thresholds. Only expiry will notify.</span>`};
 const addTh=()=>{const v=parseInt($("#nt").value);if(!(v>=1&&v<=3650))return toast("Enter 1 to 3650 days",true);if(!ths.includes(v))ths=[...ths,v].sort((a,b)=>b-a);$("#nt").value="";chips()};
 const rmTh=t=>{ths=ths.filter(x=>x!==t);chips()};
-const form=()=>({webhook_url:$("#wh").value,chat_id:$("#ch").value,thresholds:ths,enabled:$("#en").checked});
+const form=()=>({webhook_url:$("#wh").value,chat_id:$("#ch").value,thresholds:ths,enabled:$("#en").checked,check_interval_minutes:$("#iv").value});
 const saveSet=()=>run(async()=>{await api("settings","PUT",form());await load()},"Settings saved");
 const testHook=()=>run(async()=>{await api("settings","PUT",form());try{await api("settings/test","POST")}finally{await load()}},"Test message sent");
 const mkRoot=()=>run(async()=>{await api("root","POST",{name:$("#rn").value,years:$("#ry").value,key_type:$("#rk").value});await load()},"Root CA created");

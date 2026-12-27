@@ -54,10 +54,10 @@ struct Cert {
 }
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
-struct Settings { webhook_url: String, chat_id: String, thresholds: Vec<i64>, enabled: bool }
+struct Settings { webhook_url: String, chat_id: String, thresholds: Vec<i64>, enabled: bool, check_interval_minutes: u64 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { webhook_url: String::new(), chat_id: String::new(), thresholds: vec![30, 14, 7, 1], enabled: true }
+        Settings { webhook_url: String::new(), chat_id: String::new(), thresholds: vec![30, 14, 7, 1], enabled: true, check_interval_minutes: 60 }
     }
 }
 #[derive(Serialize, Deserialize, Default, Clone)]
@@ -248,9 +248,10 @@ fn notify(text: &str, s: &Settings) -> R<()> {
         })
 }
 
-fn check(st: &Inner) -> R<()> {
+/// None = skipped (notifications off or no webhook); Some(n) = ran, n certificates were notified.
+fn check(st: &Inner) -> R<Option<usize>> {
     let s = st.lock().settings.clone();
-    if !s.enabled || s.webhook_url.trim().is_empty() { return Ok(()); }
+    if !s.enabled || s.webhook_url.trim().is_empty() { return Ok(None); }
     let res = run_check(st, &s);
     let t = now();
     let mut d = st.lock();
@@ -264,7 +265,7 @@ fn check(st: &Inner) -> R<()> {
         Err(e) => { d.status.last_error = Some(e.clone()); d.status.last_error_at = Some(t); }
     }
     let _ = st.save(&d);
-    res.map(|_| ())
+    res.map(Some)
 }
 
 /// Returns how many certificates were included in a sent notification.
@@ -537,7 +538,10 @@ async fn settings_save(State(st): State<AppState>, Json(b): Json<Value>) -> Res 
     if ths.len() > 12 || ths.iter().any(|t| !(1..=3650).contains(t)) {
         return Err("Use up to 12 thresholds between 1 and 3650 days".into());
     }
+    let iv = nv(&b, "check_interval_minutes", 60)?;
+    if !(1..=1440).contains(&iv) { return Err("Check interval must be 1-1440 minutes".into()); }
     let s = Settings {
+        check_interval_minutes: iv as u64,
         webhook_url: url,
         chat_id: sv(&b, "chat_id", "").trim().to_string(),
         thresholds: ths,
@@ -547,6 +551,14 @@ async fn settings_save(State(st): State<AppState>, Json(b): Json<Value>) -> Res 
     d.settings = s.clone();
     st.save(&d)?;
     Ok(Json(json!(s)))
+}
+
+async fn check_now(State(st): State<AppState>) -> Res {
+    let n = tokio::task::spawn_blocking(move || check(&st)).await.map_err(es)??;
+    match n {
+        Some(n) => Ok(Json(json!({"notified": n}))),
+        None => Err("Turn notifications on and add a webhook URL first".into()),
+    }
 }
 
 async fn settings_test(State(st): State<AppState>) -> Res {
@@ -603,13 +615,20 @@ async fn main() {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(10)).await;
         loop {
-            let s = st2.clone();
-            match tokio::task::spawn_blocking(move || check(&s)).await {
-                Ok(Err(e)) => eprintln!("expiry check failed: {e}"),
-                Err(e) => eprintln!("expiry check crashed: {e}"),
-                _ => {}
+            let due = {
+                let d = st2.lock();
+                let iv = d.settings.check_interval_minutes.max(1) as i64 * 60;
+                d.status.last_check.map_or(true, |t| now() - t >= iv)
+            };
+            if due {
+                let s = st2.clone();
+                match tokio::task::spawn_blocking(move || check(&s)).await {
+                    Ok(Err(e)) => eprintln!("expiry check failed: {e}"),
+                    Err(e) => eprintln!("expiry check crashed: {e}"),
+                    _ => {}
+                }
             }
-            tokio::time::sleep(Duration::from_secs(3600)).await;
+            tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
 
@@ -623,6 +642,7 @@ async fn main() {
         .route("/api/certs/:id/download/:what", get(download))
         .route("/api/settings", put(settings_save))
         .route("/api/settings/test", post(settings_test))
+        .route("/api/check", post(check_now))
         .layer(from_fn_with_state(st.clone(), auth));
     let app = Router::new()
         .route("/", get(index))
