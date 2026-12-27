@@ -73,6 +73,10 @@ dialog p{margin:0 0 14px;color:var(--mute);font-size:.92rem}
 dialog .danger:not(:disabled){background:var(--bad);color:#fff;border-color:var(--bad)}
 footer{text-align:center;color:var(--mute);font-size:.85rem;padding:0 16px 28px}
 footer a{color:inherit}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.tab[aria-selected=true]{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+pre.code{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;overflow-x:auto;margin:8px 0;white-space:pre}
+#trust ol{padding-left:20px;margin:0 0 8px}#trust li{margin:6px 0}#trust p{margin:8px 0}
 .empty{color:var(--mute);padding:18px 0 4px}
 @media(max-width:700px){.row{grid-template-columns:1fr}header{padding:12px 16px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -121,6 +125,43 @@ const login=e=>{e.preventDefault();run(async()=>{await api("login","POST",{usern
 const logout=()=>run(async()=>{await api("logout","POST");showLogin()});
 
 async function load(){S=await api("state");ths=[...S.settings.thresholds];$("#out").hidden=false;setVer();render()}
+const TRUST=[["windows","Windows"],["macos","macOS"],["linux","Linux"],["ios","iOS"],["android","Android"]];
+let trustTab="windows";
+const code=c=>`<pre class="code mono">${esc(c)}</pre>`;
+function trustInner(){
+  const o=esc(location.origin),pub=S.public_root;
+  const get=pub?`Download <a href="/ca.crt">root-ca.crt</a>, or open <span class="mono">${o}/ca.crt</span> on the device.`:`Download the root certificate above and copy it to the device.`;
+  const G={
+    windows:`<ol><li>${get}</li>
+      <li>Double-click the file, choose <b>Install Certificate</b>, then <b>Local Machine</b>.</li>
+      <li>Select <b>Place all certificates in the following store</b>, pick <b>Trusted Root Certification Authorities</b>, and finish.</li></ol>
+      <p class="hint">Or run this in an administrator PowerShell:</p>${code("Import-Certificate -FilePath .\\root-ca.crt -CertStoreLocation Cert:\\LocalMachine\\Root")}
+      <p class="hint">Firefox keeps its own store: Settings, Privacy &amp; Security, View Certificates, Authorities, Import. Restart your browsers afterwards.</p>`,
+    macos:`<ol><li>${get}</li>
+      <li>Double-click the file to open Keychain Access and add it to the <b>System</b> keychain.</li>
+      <li>Double-click the certificate, expand <b>Trust</b>, and set <b>When using this certificate</b> to <b>Always Trust</b>.</li></ol>
+      <p class="hint">Or run this in Terminal:</p>${code("sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain root-ca.crt")}`,
+    linux:`<p>${get}</p>
+      <p class="hint">Debian, Ubuntu, Alpine:</p>${code("sudo cp root-ca.crt /usr/local/share/ca-certificates/homelab-root-ca.crt\nsudo update-ca-certificates")}
+      <p class="hint">Fedora, RHEL, Rocky:</p>${code("sudo cp root-ca.crt /etc/pki/ca-trust/source/anchors/homelab-root-ca.crt\nsudo update-ca-trust")}
+      <p class="hint">Arch:</p>${code("sudo trust anchor --store root-ca.crt")}
+      <p class="hint">Firefox uses its own store (Settings, Privacy &amp; Security, View Certificates, Authorities, Import). Chrome and Chromium use a per-user store:</p>${code('certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n homelab-root -i root-ca.crt')}`,
+    ios:`<ol><li>${pub?`On the iPhone or iPad, open <span class="mono">${o}/ca.mobileconfig</span> in Safari.`:`Get the profile onto the device (AirDrop, email or Files).`} You can also download it here: <a class="btn small" href="/api/root/profile">iOS profile (.mobileconfig)</a></li>
+      <li>Tap <b>Allow</b>, open <b>Settings, Profile Downloaded</b> (or <b>General, VPN &amp; Device Management</b>) and tap <b>Install</b>.</li>
+      <li><b>Required last step:</b> go to <b>Settings, General, About, Certificate Trust Settings</b> and switch on full trust for the root.</li></ol>
+      <p class="hint">iOS shows the profile as "Not Signed". That is expected for a self-hosted CA.</p>`,
+    android:`<ol><li>${get}</li>
+      <li>Open <b>Settings, Security &amp; privacy, More security settings, Encryption &amp; credentials, Install a certificate, CA certificate</b>. Menu names vary by phone.</li>
+      <li>Confirm <b>Install anyway</b> and pick the file.</li></ol>
+      <p class="hint">Android shows a permanent "network may be monitored" notice for user-installed CAs. Chrome trusts them, but many apps ignore user CAs on Android 7 and newer.</p>`
+  };
+  return G[trustTab];
+}
+function trustRender(){
+  const t=$("#trust");if(!t)return;
+  $("#tabs").innerHTML=TRUST.map(([k,n])=>`<button class="tab small" role="tab" aria-selected="${k===trustTab}" onclick="trustTab='${k}';trustRender()">${n}</button>`).join("");
+  t.innerHTML=trustInner();
+}
 function copyCa(){
   const t=location.origin+"/ca.crt",done=()=>toast("Link copied");
   if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done,()=>toast("Copy failed",true));return}
@@ -160,6 +201,7 @@ function render(){
       <button class="small" onclick="renew(${c.id},'${esc(c.name).replace(/'/g,"")}')">Renew</button><button class="small danger" onclick="del(${c.id},'${esc(c.name).replace(/'/g,"")}')">Delete</button></div></div>`).join("");
   app.innerHTML=`
   <section><div class="bar"><h2>Root CA</h2></div>${rootHtml}</section>
+  ${r?`<section><div class="bar"><h2>Trust the root CA</h2></div><p class="hint">Install the root certificate once on every device that should trust your servers.</p><div class="tabs" id="tabs" role="tablist"></div><div id="trust"></div></section>`:""}
   <section><div class="bar"><h2>Certificates</h2><button class="primary small" ${r?"":"disabled"} onclick="$('#nf').hidden=!$('#nf').hidden">New certificate</button></div>
     <p class="hint">One certificate per server, signed by your root CA.</p>
     <div id="nf" hidden style="border:1px solid var(--line);border-radius:8px;padding:14px;margin-bottom:8px"><div class="grid">
@@ -177,7 +219,7 @@ function render(){
     <label style="margin-top:12px">Notify when this many days remain</label><div class="chips" id="chips"></div>
     <div class="add"><input id="nt" type="number" min="1" max="3650" placeholder="Days" onkeydown="if(event.key==='Enter')addTh()"><button onclick="addTh()">Add</button></div>
     <div class="actions"><button class="primary" onclick="saveSet()">Save settings</button><button onclick="testHook()">Send test message</button></div></section>`;
-  chips();
+  chips();trustRender();
 }
 const chips=()=>{$("#chips").innerHTML=ths.length?ths.map(t=>`<span class="chip">${t} days<button aria-label="Remove ${t} days" onclick="rmTh(${t})">&times;</button></span>`).join(""):`<span class="hint">No thresholds. Only expiry will notify.</span>`};
 const addTh=()=>{const v=parseInt($("#nt").value);if(!(v>=1&&v<=3650))return toast("Enter 1 to 3650 days",true);if(!ths.includes(v))ths=[...ths,v].sort((a,b)=>b-a);$("#nt").value="";chips()};

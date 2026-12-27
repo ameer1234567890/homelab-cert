@@ -11,6 +11,7 @@ Open http://localhost:8765. Defaults if unset: `admin` / `changeme` (a warning i
 
 ## Use
 1. **Create the root CA**, then trust the root certificate on your devices. Devices can fetch it without signing in at `http://<host>:8765/ca.crt` (set `HOMELAB_CERT_PUBLIC_ROOT=false` to disable; only the public certificate is served, never the key).
+   The **Trust the root CA** card has short guides for Windows, macOS, Linux, iOS and Android, plus an iOS profile (`/ca.mobileconfig`, served publicly when `HOMELAB_CERT_PUBLIC_ROOT` is on).
 2. **New certificate** per server (name + extra DNS names/IPs). Download the zip: `.crt`, `.key`, `-fullchain.crt`, `root-ca.crt`.
 3. **Notifications**: set a webhook URL and day thresholds. Telegram: `https://api.telegram.org/bot<token>` plus your chat ID.
 

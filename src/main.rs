@@ -313,6 +313,77 @@ async fn ca_download(State(st): State<AppState>) -> Response {
     }
 }
 
+fn xml_esc(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+fn uuid_from(seed: &str) -> String {
+    let h = <Sha256 as sha2::Digest>::digest(seed.as_bytes());
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&h[..16]);
+    b[6] = (b[6] & 0x0f) | 0x50;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let x = hex(&b).to_uppercase();
+    format!("{}-{}-{}-{}-{}", &x[0..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
+}
+/// Apple configuration profile that installs the root CA (works on iOS, iPadOS and macOS).
+fn mobileconfig(root: &Cert) -> String {
+    let b64: String = root.cert.lines().filter(|l| !l.starts_with("-----")).map(|l| l.trim()).collect();
+    let id = hex(&<Sha256 as sha2::Digest>::digest(root.cert.as_bytes()))[..8].to_string();
+    let (u1, u2) = (uuid_from(&format!("cert:{}", root.cert)), uuid_from(&format!("profile:{}", root.cert)));
+    let name = xml_esc(&root.name);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadCertificateFileName</key><string>root-ca.crt</string>
+      <key>PayloadContent</key><data>{b64}</data>
+      <key>PayloadDescription</key><string>Adds the {name} root certificate to your trusted certificates.</string>
+      <key>PayloadDisplayName</key><string>{name}</string>
+      <key>PayloadIdentifier</key><string>com.homelab-cert.root.{id}.cert</string>
+      <key>PayloadType</key><string>com.apple.security.root</string>
+      <key>PayloadUUID</key><string>{u1}</string>
+      <key>PayloadVersion</key><integer>1</integer>
+    </dict>
+  </array>
+  <key>PayloadDescription</key><string>Installs the {name} root certificate.</string>
+  <key>PayloadDisplayName</key><string>{name}</string>
+  <key>PayloadIdentifier</key><string>com.homelab-cert.root.{id}</string>
+  <key>PayloadOrganization</key><string>homelab-cert</string>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadUUID</key><string>{u2}</string>
+  <key>PayloadVersion</key><integer>1</integer>
+</dict>
+</plist>
+"#
+    )
+}
+fn profile_response(root: Option<Cert>) -> Response {
+    match root {
+        Some(r) => (
+            [
+                (header::CONTENT_TYPE, "application/x-apple-aspen-config".to_string()),
+                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}.mobileconfig\"", safe(&r.name))),
+            ],
+            mobileconfig(&r),
+        )
+            .into_response(),
+        None => ApiErr(StatusCode::NOT_FOUND, "Not found".into()).into_response(),
+    }
+}
+/// Unauthenticated, like /ca.crt, so a phone can fetch it directly.
+async fn ca_profile(State(st): State<AppState>) -> Response {
+    let root = if st.public_root { st.lock().root.clone() } else { None };
+    profile_response(root)
+}
+async fn root_profile(State(st): State<AppState>) -> Response {
+    let root = st.lock().root.clone();
+    profile_response(root)
+}
+
 async fn login(State(st): State<AppState>, Json(b): Json<Value>) -> Response {
     let (u, p) = (sv(&b, "username", ""), sv(&b, "password", ""));
     let ok = bool::from(u.as_bytes().ct_eq(st.user.as_bytes()) & p.as_bytes().ct_eq(st.pass.as_bytes()));
@@ -513,6 +584,7 @@ async fn main() {
     let api = Router::new()
         .route("/api/state", get(state))
         .route("/api/root", post(root_create))
+        .route("/api/root/profile", get(root_profile))
         .route("/api/certs", post(cert_create))
         .route("/api/certs/:id", delete(cert_delete))
         .route("/api/certs/:id/renew", post(cert_renew))
@@ -523,6 +595,7 @@ async fn main() {
     let app = Router::new()
         .route("/", get(index))
         .route("/ca.crt", get(ca_download))
+        .route("/ca.mobileconfig", get(ca_profile))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .merge(api)
