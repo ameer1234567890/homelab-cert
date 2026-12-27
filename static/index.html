@@ -77,6 +77,9 @@ footer a{color:inherit}
 .tab[aria-selected=true]{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
 pre.code{background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;overflow-x:auto;margin:8px 0;white-space:pre}
 #trust ol{padding-left:20px;margin:0 0 8px}#trust li{margin:6px 0}#trust p{margin:8px 0}
+.status{display:grid;gap:6px;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:0 0 14px;background:var(--bg)}
+.srow{display:flex;justify-content:space-between;gap:4px 16px;flex-wrap:wrap}
+.srow span{color:var(--mute)}.srow .err{color:var(--bad)}.srow .good{color:var(--ok)}
 .empty{color:var(--mute);padding:18px 0 4px}
 @media(max-width:700px){.row{grid-template-columns:1fr}header{padding:12px 16px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -162,6 +165,24 @@ function trustRender(){
   $("#tabs").innerHTML=TRUST.map(([k,n])=>`<button class="tab small" role="tab" aria-selected="${k===trustTab}" onclick="trustTab='${k}';trustRender()">${n}</button>`).join("");
   t.innerHTML=trustInner();
 }
+function ago(ts){
+  const d=Math.max(0,Math.floor(Date.now()/1000-ts));
+  if(d<60)return"just now";if(d<3600)return Math.floor(d/60)+" min ago";
+  if(d<86400)return Math.floor(d/3600)+" h ago";const n=Math.floor(d/86400);return n+(n===1?" day ago":" days ago");
+}
+const when=ts=>ts?`<span title="${esc(new Date(ts*1000).toLocaleString())}" style="color:inherit">${ago(ts)} &middot; ${esc(new Date(ts*1000).toLocaleString())}</span>`:"Never";
+function statusHtml(){
+  const st=S.status||{},s=S.settings,on=s.enabled&&s.webhook_url.trim();
+  const row=(k,v,c="")=>`<div class="srow"><span>${k}</span><b class="${c}">${v}</b></div>`;
+  return row("Checks",on?"Running hourly":"Off (turn notifications on and add a webhook URL)")
+    +row("Last check",st.last_check?when(st.last_check):on?"Not yet (first check runs shortly after start)":"Never")
+    +row("Last notification",st.last_notified?`${when(st.last_notified)} &middot; ${st.last_notified_count} certificate(s)`:"Never")
+    +row("Last error",st.last_error?`${esc(st.last_error)} &middot; ${when(st.last_error_at)}`:"None",st.last_error?"err":"good");
+}
+setInterval(()=>{ // keep the status panel fresh without touching the form
+  if(!S||document.hidden||!$("#status"))return;
+  api("state").then(x=>{S.status=x.status;if($("#status"))$("#status").innerHTML=statusHtml()}).catch(()=>{});
+},60000);
 function copyCa(){
   const t=location.origin+"/ca.crt",done=()=>toast("Link copied");
   if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(done,()=>toast("Copy failed",true));return}
@@ -212,6 +233,7 @@ function render(){
       <div class="actions"><button class="primary" onclick="mkCert()">Create certificate</button></div></div>
     ${rows||`<p class="empty">${r?"No certificates yet. Create one for your first server.":"Create the root CA first."}</p>`}</section>
   <section><h2>Expiry notifications</h2><p class="hint">Get a message when a certificate (or the root) reaches one of these thresholds, and again when it expires. Checked hourly.</p>
+    <div class="status" id="status">${statusHtml()}</div>
     <label class="switch" style="margin-bottom:14px"><input type="checkbox" id="en" ${s.enabled?"checked":""}><span class="t"></span>Notifications on</label>
     <div class="grid"><div class="full"><label>Webhook URL</label><input id="wh" class="mono" value="${esc(s.webhook_url)}" placeholder="https://api.telegram.org/bot<token>" autocomplete="off"></div>
     <div><label>Telegram chat ID (Telegram only)</label><input id="ch" class="mono" value="${esc(s.chat_id)}" placeholder="123456789"></div></div>
@@ -226,7 +248,7 @@ const addTh=()=>{const v=parseInt($("#nt").value);if(!(v>=1&&v<=3650))return toa
 const rmTh=t=>{ths=ths.filter(x=>x!==t);chips()};
 const form=()=>({webhook_url:$("#wh").value,chat_id:$("#ch").value,thresholds:ths,enabled:$("#en").checked});
 const saveSet=()=>run(async()=>{await api("settings","PUT",form());await load()},"Settings saved");
-const testHook=()=>run(async()=>{await api("settings","PUT",form());await api("settings/test","POST")},"Test message sent");
+const testHook=()=>run(async()=>{await api("settings","PUT",form());try{await api("settings/test","POST")}finally{await load()}},"Test message sent");
 const mkRoot=()=>run(async()=>{await api("root","POST",{name:$("#rn").value,years:$("#ry").value,key_type:$("#rk").value});await load()},"Root CA created");
 function typed(title,msg,word,label){
   return new Promise(res=>{

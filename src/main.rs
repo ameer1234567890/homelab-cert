@@ -60,9 +60,12 @@ impl Default for Settings {
         Settings { webhook_url: String::new(), chat_id: String::new(), thresholds: vec![30, 14, 7, 1], enabled: true }
     }
 }
+#[derive(Serialize, Deserialize, Default, Clone)]
+#[serde(default)]
+struct Status { last_check: Option<i64>, last_notified: Option<i64>, last_notified_count: u64, last_error: Option<String>, last_error_at: Option<i64> }
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
-struct Data { next_id: u64, root: Option<Cert>, certs: Vec<Cert>, settings: Settings, sent: Vec<(u64, i64)> }
+struct Data { next_id: u64, root: Option<Cert>, certs: Vec<Cert>, settings: Settings, sent: Vec<(u64, i64)>, status: Status }
 
 struct Inner { d: Mutex<Data>, path: PathBuf, user: String, pass: String, secret: Vec<u8>, public_root: bool }
 #[derive(Clone)]
@@ -248,6 +251,24 @@ fn notify(text: &str, s: &Settings) -> R<()> {
 fn check(st: &Inner) -> R<()> {
     let s = st.lock().settings.clone();
     if !s.enabled || s.webhook_url.trim().is_empty() { return Ok(()); }
+    let res = run_check(st, &s);
+    let t = now();
+    let mut d = st.lock();
+    d.status.last_check = Some(t);
+    match &res {
+        Ok(n) => {
+            if *n > 0 { d.status.last_notified = Some(t); d.status.last_notified_count = *n as u64; }
+            d.status.last_error = None;
+            d.status.last_error_at = None;
+        }
+        Err(e) => { d.status.last_error = Some(e.clone()); d.status.last_error_at = Some(t); }
+    }
+    let _ = st.save(&d);
+    res.map(|_| ())
+}
+
+/// Returns how many certificates were included in a sent notification.
+fn run_check(st: &Inner, s: &Settings) -> R<usize> {
     let mut ths = s.thresholds.clone();
     ths.push(0);
     ths.sort_unstable();
@@ -266,11 +287,12 @@ fn check(st: &Inner) -> R<()> {
             marks.extend(due.into_iter().map(|th| (c.id, th)));
         }
     }
-    if lines.is_empty() { return Ok(()); }
+    if lines.is_empty() { return Ok(0); }
     notify(&format!("homelab-cert: certificate expiry\n{}", lines.join("\n")), &s)?;
     let mut d = st.lock();
     for m in marks { if !d.sent.contains(&m) { d.sent.push(m); } }
-    st.save(&d)
+    st.save(&d)?;
+    Ok(lines.len())
 }
 
 // ---------- auth ----------
@@ -407,6 +429,7 @@ async fn state(State(st): State<AppState>) -> Json<Value> {
         "user": st.user,
         "version": VERSION,
         "public_root": st.public_root,
+        "status": d.status,
         "root": d.root.as_ref().map(view),
         "settings": d.settings,
         "certs": certs.into_iter().map(view).collect::<Vec<_>>(),
@@ -528,7 +551,16 @@ async fn settings_save(State(st): State<AppState>, Json(b): Json<Value>) -> Res 
 
 async fn settings_test(State(st): State<AppState>) -> Res {
     let s = st.lock().settings.clone();
-    tokio::task::spawn_blocking(move || notify("homelab-cert: test notification. Your webhook works.", &s)).await.map_err(es)??;
+    let r = tokio::task::spawn_blocking(move || notify("homelab-cert: test notification. Your webhook works.", &s)).await.map_err(es)?;
+    {
+        let mut d = st.lock();
+        match &r {
+            Ok(_) => { d.status.last_error = None; d.status.last_error_at = None; }
+            Err(e) => { d.status.last_error = Some(format!("Test message failed: {e}")); d.status.last_error_at = Some(now()); }
+        }
+        let _ = st.save(&d);
+    }
+    r?;
     Ok(Json(json!({"ok": true})))
 }
 
