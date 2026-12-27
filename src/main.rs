@@ -248,28 +248,98 @@ fn notify(text: &str, s: &Settings) -> R<()> {
         })
 }
 
+const ALERT_AFTER: u32 = 3; // consecutive failed checks before we raise the alarm
+
+enum Fail { Send(String), Internal(String) }
+impl Fail {
+    fn msg(&self) -> &str { match self { Fail::Send(m) | Fail::Internal(m) => m } }
+}
+
+/// Worth retrying: network trouble, timeouts, 5xx, 429. Config mistakes and 4xx are not.
+fn retryable(e: &str) -> bool {
+    e.contains("could not connect") || e.contains("HTTP 5") || e.contains("HTTP 429") || e.contains("HTTP 408")
+}
+/// Send with exponential backoff between attempts (2s, 4s, ...). Blocks, so call from a blocking thread.
+fn notify_retry(text: &str, s: &Settings, attempts: u32) -> R<()> {
+    let mut last = String::new();
+    let mut used = 0;
+    for i in 0..attempts {
+        used = i + 1;
+        match notify(text, s) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let again = retryable(&e) && i + 1 < attempts;
+                last = e;
+                if !again { break; }
+                std::thread::sleep(Duration::from_secs(2u64 << i));
+            }
+        }
+    }
+    Err(if used > 1 { format!("{last} (after {used} attempts)") } else { last })
+}
+
 /// None = skipped (notifications off or no webhook); Some(n) = ran, n certificates were notified.
 fn check(st: &Inner) -> R<Option<usize>> {
     let s = st.lock().settings.clone();
     if !s.enabled || s.webhook_url.trim().is_empty() { return Ok(None); }
-    let res = run_check(st, &s);
+    let res = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_check(st, &s))) {
+        Ok(r) => r,
+        Err(_) => Err(Fail::Internal("The checker crashed unexpectedly".to_string())),
+    };
     let t = now();
-    let mut d = st.lock();
-    d.status.last_check = Some(t);
-    match &res {
-        Ok(n) => {
-            if *n > 0 { d.status.last_notified = Some(t); d.status.last_notified_count = *n as u64; }
-            d.status.last_error = None;
-            d.status.last_error_at = None;
+    let iv = s.check_interval_minutes.max(1) as i64 * 60;
+    let mut alert: Option<(u32, String)> = None;
+    let mut recovered = false;
+    {
+        let mut d = st.lock();
+        d.status.last_check = Some(t);
+        match &res {
+            Ok(n) => {
+                if *n > 0 { d.status.last_notified = Some(t); d.status.last_notified_count = *n as u64; }
+                recovered = d.status.failure_alerted;
+                d.status.last_error = None;
+                d.status.last_error_at = None;
+                d.status.consecutive_failures = 0;
+                d.status.next_retry_at = None;
+                d.status.failing_since = None;
+                d.status.failure_alerted = false;
+            }
+            Err(f) => {
+                d.status.last_error = Some(f.msg().to_string());
+                d.status.last_error_at = Some(t);
+                d.status.consecutive_failures += 1;
+                if d.status.failing_since.is_none() { d.status.failing_since = Some(t); }
+                let n = d.status.consecutive_failures;
+                // retry after 1, 2, 4, 8 ... minutes, but never later than the normal interval
+                let backoff = (60i64 << (n - 1).min(10)).min(iv);
+                d.status.next_retry_at = Some(t + backoff);
+                // A broken webhook can't carry its own alarm (the UI banner covers that); other failures can.
+                if n >= ALERT_AFTER && !d.status.failure_alerted && matches!(f, Fail::Internal(_)) {
+                    alert = Some((n, f.msg().to_string()));
+                }
+            }
         }
-        Err(e) => { d.status.last_error = Some(e.clone()); d.status.last_error_at = Some(t); }
+        let _ = st.save(&d);
     }
-    let _ = st.save(&d);
-    res.map(Some)
+    if let Some((n, msg)) = alert {
+        let text = format!("homelab-cert ALERT: the expiry checker has failed {n} times in a row.\nLast error: {msg}");
+        if notify_retry(&text, &s, 3).is_ok() {
+            let mut d = st.lock();
+            d.status.failure_alerted = true;
+            let _ = st.save(&d);
+        }
+    }
+    if recovered {
+        let _ = notify_retry("homelab-cert: the expiry checker has recovered.", &s, 3);
+    }
+    match res {
+        Ok(n) => Ok(Some(n)),
+        Err(f) => Err(f.msg().to_string()),
+    }
 }
 
 /// Returns how many certificates were included in a sent notification.
-fn run_check(st: &Inner, s: &Settings) -> R<usize> {
+fn run_check(st: &Inner, s: &Settings) -> Result<usize, Fail> {
     let mut ths = s.thresholds.clone();
     ths.push(0);
     ths.sort_unstable();
@@ -289,10 +359,10 @@ fn run_check(st: &Inner, s: &Settings) -> R<usize> {
         }
     }
     if lines.is_empty() { return Ok(0); }
-    notify(&format!("homelab-cert: certificate expiry\n{}", lines.join("\n")), &s)?;
+    notify_retry(&format!("homelab-cert: certificate expiry\n{}", lines.join("\n")), s, 3).map_err(Fail::Send)?;
     let mut d = st.lock();
     for m in marks { if !d.sent.contains(&m) { d.sent.push(m); } }
-    st.save(&d)?;
+    st.save(&d).map_err(Fail::Internal)?;
     Ok(lines.len())
 }
 
@@ -431,6 +501,7 @@ async fn state(State(st): State<AppState>) -> Json<Value> {
         "version": VERSION,
         "public_root": st.public_root,
         "status": d.status,
+        "alert_after": ALERT_AFTER,
         "root": d.root.as_ref().map(view),
         "settings": d.settings,
         "certs": certs.into_iter().map(view).collect::<Vec<_>>(),
@@ -618,7 +689,10 @@ async fn main() {
             let due = {
                 let d = st2.lock();
                 let iv = d.settings.check_interval_minutes.max(1) as i64 * 60;
-                d.status.last_check.map_or(true, |t| now() - t >= iv)
+                match d.status.next_retry_at {
+                    Some(t) if d.status.consecutive_failures > 0 => now() >= t,
+                    _ => d.status.last_check.map_or(true, |t| now() - t >= iv),
+                }
             };
             if due {
                 let s = st2.clone();

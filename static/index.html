@@ -80,6 +80,8 @@ pre.code{background:var(--bg);border:1px solid var(--line);border-radius:7px;pad
 .status{display:grid;gap:6px;border:1px solid var(--line);border-radius:8px;padding:12px 14px;margin:0 0 14px;background:var(--bg)}
 .srow{display:flex;justify-content:space-between;gap:4px 16px;flex-wrap:wrap}
 .srow span{color:var(--mute)}.srow .err{color:var(--bad)}.srow .good{color:var(--ok)}
+.banner{border:1px solid var(--bad);background:var(--surface);background:color-mix(in srgb,var(--bad) 12%,var(--surface));border-radius:10px;padding:12px 16px}
+#banner:empty{display:none}
 .empty{color:var(--mute);padding:18px 0 4px}
 @media(max-width:700px){.row{grid-template-columns:1fr}header{padding:12px 16px}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -169,6 +171,18 @@ const IVS=[5,15,30,60,180,360,720,1440];
 const ivText=m=>m%1440===0?(m===1440?"day":m/1440+" days"):m%60===0?(m===60?"hour":m/60+" hours"):m+" min";
 const ivOptions=c=>{c=c||60;return[...new Set([...IVS,c])].sort((a,b)=>a-b).map(m=>`<option value="${m}" ${m===c?"selected":""}>Every ${ivText(m)}</option>`).join("")};
 const checkNow=()=>run(async()=>{await api("settings","PUT",form());try{const r=await api("check","POST");toast(r.notified?`Notification sent for ${r.notified} certificate(s)`:"Checked: nothing is due")}finally{await load()}});
+function inx(ts){
+  if(!ts)return"soon";const d=Math.floor(ts-Date.now()/1000);
+  if(d<=45)return"within a minute";if(d<3600)return"in "+Math.round(d/60)+" min";return"in "+Math.round(d/3600)+" h";
+}
+function bannerHtml(){
+  const st=S.status||{},s=S.settings,on=s.enabled&&s.webhook_url.trim();
+  if(st.consecutive_failures>=(S.alert_after||3))
+    return`<div class="banner" role="alert"><b>Expiry checks keep failing.</b> ${st.consecutive_failures} failed in a row since ${when(st.failing_since)}. Last error: ${esc(st.last_error||"unknown")}. Next retry ${inx(st.next_retry_at)}. Certificates may expire without a notification until this is fixed.</div>`;
+  if(on&&st.last_check&&Date.now()/1000-st.last_check>2*(s.check_interval_minutes||60)*60+120)
+    return`<div class="banner" role="alert"><b>Expiry checks look overdue.</b> The last check ran ${ago(st.last_check)}, which is much longer than your interval. Try <b>Check now</b>, and look at the container logs if it keeps happening.</div>`;
+  return"";
+}
 function ago(ts){
   const d=Math.max(0,Math.floor(Date.now()/1000-ts));
   if(d<60)return"just now";if(d<3600)return Math.floor(d/60)+" min ago";
@@ -181,11 +195,12 @@ function statusHtml(){
   return row("Checks",on?`Running every ${ivText(s.check_interval_minutes||60)}`:"Off (turn notifications on and add a webhook URL)")
     +row("Last check",st.last_check?when(st.last_check):on?"Not yet (first check runs shortly after start)":"Never")
     +row("Last notification",st.last_notified?`${when(st.last_notified)} &middot; ${st.last_notified_count} certificate(s)`:"Never")
+    +(st.consecutive_failures>0?row("Retrying",`${st.consecutive_failures} failed in a row since ${when(st.failing_since)} &middot; next retry ${inx(st.next_retry_at)}`,"err"):"")
     +row("Last error",st.last_error?`${esc(st.last_error)} &middot; ${when(st.last_error_at)}`:"None",st.last_error?"err":"good");
 }
 setInterval(()=>{ // keep the status panel fresh without touching the form
   if(!S||document.hidden||!$("#status"))return;
-  api("state").then(x=>{S.status=x.status;if($("#status"))$("#status").innerHTML=statusHtml()}).catch(()=>{});
+  api("state").then(x=>{S.status=x.status;if($("#status"))$("#status").innerHTML=statusHtml();if($("#banner"))$("#banner").innerHTML=bannerHtml()}).catch(()=>{});
 },60000);
 function copyCa(){
   const t=location.origin+"/ca.crt",done=()=>toast("Link copied");
@@ -224,7 +239,7 @@ function render(){
       <a href="/api/certs/${c.id}/download/bundle">Bundle (.zip)</a><a href="/api/certs/${c.id}/download/cert">Certificate</a>
       <a href="/api/certs/${c.id}/download/fullchain">Full chain</a><a href="/api/certs/${c.id}/download/key">Private key</a></div></details>
       <button class="small" onclick="renew(${c.id},'${esc(c.name).replace(/'/g,"")}')">Renew</button><button class="small danger" onclick="del(${c.id},'${esc(c.name).replace(/'/g,"")}')">Delete</button></div></div>`).join("");
-  app.innerHTML=`
+  app.innerHTML=`<div id="banner">${bannerHtml()}</div>
   <section><div class="bar"><h2>Root CA</h2></div>${rootHtml}</section>
   ${r?`<section><div class="bar"><h2>Trust the root CA</h2></div><p class="hint">Install the root certificate once on every device that should trust your servers.</p><div class="tabs" id="tabs" role="tablist"></div><div id="trust"></div></section>`:""}
   <section><div class="bar"><h2>Certificates</h2><button class="primary small" ${r?"":"disabled"} onclick="$('#nf').hidden=!$('#nf').hidden">New certificate</button></div>
@@ -236,7 +251,7 @@ function render(){
       <div class="full"><label>Extra names and IPs (space or comma separated)</label><textarea id="cs" placeholder="nas 192.168.1.20 *.nas.home.lan"></textarea></div></div>
       <div class="actions"><button class="primary" onclick="mkCert()">Create certificate</button></div></div>
     ${rows||`<p class="empty">${r?"No certificates yet. Create one for your first server.":"Create the root CA first."}</p>`}</section>
-  <section><h2>Expiry notifications</h2><p class="hint">Get a message when a certificate (or the root) reaches one of these thresholds, and again when it expires. Checks run on the interval below.</p>
+  <section><h2>Expiry notifications</h2><p class="hint">Get a message when a certificate (or the root) reaches one of these thresholds, and again when it expires. Checks run on the interval below. A failed send is retried right away (3 attempts), then again after 1, 2, 4... minutes, never later than your interval.</p>
     <div class="status" id="status">${statusHtml()}</div>
     <label class="switch" style="margin-bottom:14px"><input type="checkbox" id="en" ${s.enabled?"checked":""}><span class="t"></span>Notifications on</label>
     <div class="grid"><div class="full"><label>Webhook URL</label><input id="wh" class="mono" value="${esc(s.webhook_url)}" placeholder="https://api.telegram.org/bot<token>" autocomplete="off"></div>
