@@ -139,7 +139,22 @@ The footer shows the version, which is set at build time from the `APP_VERSION` 
 
 ### Releases
 
-`.github/workflows/build.yml` builds and pushes the image to Docker Hub and GHCR when a tag is pushed (the tag becomes the version and image tag), or on a manual run with a tag name of your choice. It needs the `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` repository secrets.
+Releasing is one command:
+
+```bash
+git tag v1.2.3 && git push origin v1.2.3
+```
+
+`.github/workflows/build.yml` then:
+
+1. Builds the multi-arch image and pushes it to Docker Hub and GHCR, tagged `1.2.3` (and `latest` for stable versions). The tag becomes the version shown in the UI footer.
+2. **Only if that succeeds**, creates a GitHub Release named after the tag, with generated notes: the Docker pull commands, the merged pull requests grouped by label (see `.github/release.yml`), and the commits since the previous tag. Tags containing a hyphen, such as `v1.3.0-rc1`, are marked as pre-releases. Tags that are not versions are ignored.
+
+The [Releases page](https://github.com/ameer1234567890/homelab-cert/releases) is the changelog. Label pull requests `security`, `feature`, `bug`, `dependencies` or `documentation` to sort them into sections, or `ignore-for-release` to leave them out.
+
+A manual run of the workflow (with a tag name such as `latest`) builds and pushes the image only. It does not create a release.
+
+Required repository secrets: `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
 
 ### Layout
 

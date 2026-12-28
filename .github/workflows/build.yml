@@ -75,3 +75,52 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           build-args: |
             APP_VERSION=${{ steps.ver.outputs.version }}
+
+  release:
+    # Only after the image built and pushed successfully, and only for version tags (v1.2.3, 1.2.3, v1.2.3-rc1)
+    needs: docker
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      -
+        name: Check out
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      -
+        name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            echo "Tag $TAG is not a version tag, skipping release"
+            exit 0
+          fi
+          version="${TAG#v}"
+          flags=""
+          case "$TAG" in *-*) flags="--prerelease" ;; esac
+
+          cat > notes.md <<NOTES
+          ## Docker image
+
+              docker pull ameer1234567890/homelab-cert:${version}
+              docker pull ghcr.io/ameer1234567890/homelab-cert:${version}
+
+          Platforms: linux/amd64, linux/arm64, linux/arm/v7
+
+          NOTES
+
+          # Commit list since the previous tag, so direct commits (not only merged PRs) show up too
+          prev="$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)"
+          range="${prev:+$prev..}$TAG"
+          {
+            echo "## Commits"
+            echo
+            git log --no-merges --pretty='- %s (%h)' "$range"
+            echo
+          } >> notes.md
+
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes --notes-file notes.md $flags
