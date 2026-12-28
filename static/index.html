@@ -235,7 +235,14 @@ function copyCa(){
   let ok=false;try{ok=document.execCommand("copy")}catch(e){}a.remove();ok?done():toast("Copy failed",true);
 }
 const REPO="https://github.com/ameer1234567890/homelab-cert";
-function loginFooter(){const f=$("#ver");f.innerHTML=`<a href="${REPO}" target="_blank" rel="noopener">homelab-cert</a>`;f.hidden=false}
+function loginFooter(){
+  const f=$("#ver"),tok=loginFooter.t=(loginFooter.t||0)+1;
+  f.innerHTML=`<a href="${REPO}" target="_blank" rel="noopener">homelab-cert</a>`;f.hidden=false;
+  // /ca.crt is public; a HEAD request tells us whether it is enabled and a root exists
+  fetch("/ca.crt",{method:"HEAD"}).then(r=>{
+    if(r.ok&&tok===loginFooter.t&&$("#out").hidden)f.innerHTML+=` &middot; <a href="/ca.crt">Download root certificate</a>`;
+  }).catch(()=>{});
+}
 function setVer(){
   const v=S.version||"dev",f=$("#ver"),t=`homelab-cert ${esc(v)}`;
   f.innerHTML=/^v?\d+\.\d+/.test(v)?`<a href="${REPO}/releases/tag/${encodeURIComponent(v)}" target="_blank" rel="noopener">${t}</a>`:t;
