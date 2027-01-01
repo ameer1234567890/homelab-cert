@@ -734,3 +734,249 @@ async fn main() {
     println!("homelab-cert {VERSION} listening on :{port}");
     axum::serve(listener, app).with_graceful_shutdown(shutdown()).await.expect("server error");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    fn test_state(tag: &str) -> AppState {
+        let dir = std::env::temp_dir().join(format!("hc-test-{}-{}", std::process::id(), tag));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        AppState(Arc::new(Inner {
+            d: Mutex::new(Data::default()),
+            path: dir.join("homelab-cert.json"),
+            user: "u".into(),
+            pass: "p".into(),
+            secret: b"0123456789abcdef0123456789abcdef".to_vec(),
+            public_root: true,
+        }))
+    }
+    fn cert_of(st: &AppState, name: &str) -> Cert {
+        st.lock().certs.iter().find(|c| c.name == name).cloned().expect("certificate exists")
+    }
+
+    /// Tiny HTTP server: answers every request with `status`, forwards the raw request to the receiver.
+    fn mock_webhook(status: u16) -> (String, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/hook", listener.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let mut data: Vec<u8> = Vec::new();
+                let mut buf = [0u8; 4096];
+                loop {
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    if n == 0 { break; }
+                    data.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&data).to_string();
+                    if let Some(i) = text.find("\r\n\r\n") {
+                        let len = text[..i].to_lowercase().lines()
+                            .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().to_string()))
+                            .and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+                        if data.len() >= i + 4 + len { break; }
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&data).to_string());
+                let resp = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        (url, rx)
+    }
+
+    #[test]
+    fn sans_always_include_the_name_and_dedupe() {
+        assert_eq!(split_sans("a.lan", "b.lan, 10.0.0.1 b.lan"), vec!["a.lan", "b.lan", "10.0.0.1"]);
+        assert_eq!(split_sans("a.lan", "a.lan"), vec!["a.lan"]);
+        assert_eq!(split_sans("a.lan", ""), vec!["a.lan"]);
+    }
+
+    #[test]
+    fn only_transient_errors_are_retried() {
+        assert!(retryable("Webhook failed: could not connect"));
+        assert!(retryable("Webhook failed: HTTP 503"));
+        assert!(retryable("Webhook failed: HTTP 429"));
+        assert!(!retryable("Webhook failed: HTTP 400"));
+        assert!(!retryable("Webhook failed: HTTP 404"));
+        assert!(!retryable("Telegram needs a chat ID"));
+    }
+
+    #[test]
+    fn filenames_are_safe() {
+        assert_eq!(safe("*.nas home/x"), "wildcard.nas_home_x");
+        assert_eq!(safe("a\"b"), "a_b");
+    }
+
+    #[test]
+    fn numbers_parse_from_json_numbers_and_strings() {
+        let v = json!({"a": 5, "b": " 7 ", "c": "x"});
+        assert_eq!(nv(&v, "a", 1), Ok(5));
+        assert_eq!(nv(&v, "b", 1), Ok(7));
+        assert_eq!(nv(&v, "missing", 9), Ok(9));
+        assert!(nv(&v, "c", 1).is_err());
+    }
+
+    #[test]
+    fn uuid_is_stable_and_well_formed_and_xml_is_escaped() {
+        let a = uuid_from("x");
+        assert_eq!(a, uuid_from("x"));
+        assert_ne!(a, uuid_from("y"));
+        assert_eq!(a.len(), 36);
+        assert_eq!(a.matches('-').count(), 4);
+        assert_eq!(xml_esc("A & <B> \"c\""), "A &amp; &lt;B&gt; &quot;c&quot;");
+    }
+
+    #[test]
+    fn sessions_verify_and_reject_tampering_and_expiry() {
+        let st = test_state("sess");
+        let exp = now() + 100;
+        let mut good = HeaderMap::new();
+        good.insert(header::COOKIE, format!("a=b; hc_session={exp}.{}", sign(&st, exp)).parse().unwrap());
+        assert!(session_ok(&st, &good));
+        let mut tampered = HeaderMap::new();
+        tampered.insert(header::COOKIE, format!("hc_session={exp}.deadbeef").parse().unwrap());
+        assert!(!session_ok(&st, &tampered));
+        let old = now() - 10;
+        let mut expired = HeaderMap::new();
+        expired.insert(header::COOKIE, format!("hc_session={old}.{}", sign(&st, old)).parse().unwrap());
+        assert!(!session_ok(&st, &expired));
+        assert!(!session_ok(&st, &HeaderMap::new()));
+    }
+
+    #[test]
+    fn notify_validates_before_sending() {
+        let mut s = Settings::default();
+        assert_eq!(notify("x", &s), Err("Add a webhook URL first".to_string()));
+        s.webhook_url = "https://api.telegram.org/bot1:abc".into();
+        assert_eq!(notify("x", &s), Err("Telegram needs a chat ID".to_string()));
+    }
+
+    #[test]
+    fn issue_rejects_bad_input() {
+        let st = test_state("validate");
+        assert!(issue(&st, "a.lan", "", 30, "ec", None).is_err(), "no root yet");
+        assert!(replace_root(&st, "", 1, "ec").is_err());
+        assert!(replace_root(&st, "R", 0, "ec").is_err());
+        assert!(replace_root(&st, "R", 1, "dsa").is_err());
+        replace_root(&st, "R", 1, "ec").unwrap();
+        assert!(issue(&st, "", "", 30, "ec", None).is_err());
+        assert!(issue(&st, &"x".repeat(65), "", 30, "ec", None).is_err());
+        assert!(issue(&st, "a.lan", "", 0, "ec", None).is_err());
+        assert!(issue(&st, "a.lan", "", 30, "dsa", None).is_err());
+        assert!(issue(&st, "a.lan", "", 30, "ec", None).is_ok());
+    }
+
+    #[test]
+    fn leaf_validity_is_capped_at_the_root_and_both_key_types_work() {
+        let st = test_state("cap");
+        replace_root(&st, "R", 1, "ec").unwrap();
+        issue(&st, "long.lan", "", 3650, "ec", None).unwrap();
+        issue(&st, "rsa.lan", "nas", 30, "rsa", None).unwrap();
+        let root = st.lock().root.clone().unwrap();
+        assert_eq!(cert_of(&st, "long.lan").not_after, root.not_after);
+        let r = cert_of(&st, "rsa.lan");
+        assert_eq!(r.kt, "rsa");
+        assert_eq!(r.sans, "rsa.lan,nas");
+    }
+
+    #[test]
+    fn renew_replaces_cert_and_key_but_keeps_identity() {
+        let st = test_state("renew");
+        replace_root(&st, "R", 1, "ec").unwrap();
+        let id = issue(&st, "nas.lan", "nas 10.0.0.2", 90, "ec", None).unwrap();
+        let before = cert_of(&st, "nas.lan");
+        st.lock().sent.push((id, 7));
+        issue(&st, &before.name, &before.sans, before.days, &before.kt, Some(id)).unwrap();
+        let after = cert_of(&st, "nas.lan");
+        assert_eq!(st.lock().certs.len(), 1);
+        assert_eq!(after.id, id);
+        assert_eq!(after.sans, before.sans);
+        assert_ne!(after.cert, before.cert);
+        assert_ne!(after.key, before.key);
+        assert!(st.lock().sent.is_empty(), "alert history is reset on renew");
+    }
+
+    #[test]
+    fn regenerating_the_root_resigns_every_certificate() {
+        let st = test_state("regen");
+        replace_root(&st, "Old", 1, "ec").unwrap();
+        let id = issue(&st, "nas.lan", "", 90, "ec", None).unwrap();
+        let (old_root, old_leaf) = (st.lock().root.clone().unwrap(), cert_of(&st, "nas.lan"));
+        replace_root(&st, "New", 2, "ec").unwrap();
+        let (new_root, new_leaf) = (st.lock().root.clone().unwrap(), cert_of(&st, "nas.lan"));
+        assert_ne!(old_root.cert, new_root.cert);
+        assert_eq!(new_root.name, "New");
+        assert_eq!(new_leaf.id, id);
+        assert_ne!(old_leaf.cert, new_leaf.cert);
+        assert_eq!(st.lock().certs.len(), 1);
+    }
+
+    #[test]
+    fn state_survives_a_reload_from_disk() {
+        let st = test_state("persist");
+        replace_root(&st, "R", 1, "ec").unwrap();
+        issue(&st, "nas.lan", "", 30, "ec", None).unwrap();
+        let loaded: Data = serde_json::from_str(&fs::read_to_string(&st.path).unwrap()).unwrap();
+        assert_eq!(loaded.certs.len(), 1);
+        assert!(loaded.root.is_some());
+    }
+
+    #[test]
+    fn ios_profile_wraps_the_root_and_escapes_names() {
+        let st = test_state("profile");
+        replace_root(&st, "A & B", 1, "ec").unwrap();
+        let root = st.lock().root.clone().unwrap();
+        let p = mobileconfig(&root);
+        assert!(p.contains("com.apple.security.root"));
+        assert!(p.contains("A &amp; B"));
+        assert!(!p.contains("A & B"));
+        let b64: String = root.cert.lines().filter(|l| !l.starts_with("-----")).collect();
+        assert!(p.contains(&b64));
+    }
+
+    #[test]
+    fn nothing_is_sent_when_nothing_is_due() {
+        let st = test_state("notdue");
+        replace_root(&st, "R", 10, "ec").unwrap();
+        issue(&st, "far.lan", "", 365, "ec", None).unwrap();
+        let (url, rx) = mock_webhook(200);
+        st.lock().settings.webhook_url = url;
+        let s = st.lock().settings.clone();
+        assert_eq!(run_check(&st, &s).ok(), Some(0));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn alert_is_sent_once_per_threshold() {
+        let st = test_state("due");
+        replace_root(&st, "R", 10, "ec").unwrap();
+        issue(&st, "soon.lan", "", 5, "ec", None).unwrap();
+        let (url, rx) = mock_webhook(200);
+        {
+            let mut d = st.lock();
+            d.settings.webhook_url = url;
+            d.settings.thresholds = vec![30, 14, 7, 1];
+        }
+        let s = st.lock().settings.clone();
+        assert_eq!(run_check(&st, &s).ok(), Some(1));
+        let body = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(body.contains("soon.lan"));
+        assert_eq!(run_check(&st, &s).ok(), Some(0), "already notified");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn failed_send_is_not_marked_as_sent() {
+        let st = test_state("fail");
+        replace_root(&st, "R", 10, "ec").unwrap();
+        issue(&st, "soon.lan", "", 5, "ec", None).unwrap();
+        let (url, _rx) = mock_webhook(400); // 4xx is not retried, so this stays fast
+        st.lock().settings.webhook_url = url;
+        let s = st.lock().settings.clone();
+        assert!(matches!(run_check(&st, &s), Err(Fail::Send(_))));
+        assert!(st.lock().sent.is_empty());
+    }
+}

@@ -137,6 +137,24 @@ DATA_DIR=./data PORT=8080 HOMELAB_CERT_PASSWORD=dev cargo run --release
 
 The footer shows the version, which is set at build time from the `APP_VERSION` build argument (`dev` for local builds).
 
+### Tests
+
+The same checks run on every push to `main`, on pull requests, and before every release:
+
+- **Unit tests** (`cargo test`): input validation, SAN handling, certificate issuing, renewal, root regeneration, validity capping, sessions, the iOS profile, and the notification logic against a mock webhook.
+- **End-to-end tests** (`tests/e2e.sh`) against the real container image: login and lockout, the public root download, the iOS profile, EC and RSA certificates verified with `openssl`, real TLS handshakes using the root as the only trust anchor, renew, root regeneration, settings validation, webhook delivery, and the retry and recovery path.
+- **Cross-compile check** for `arm64` and `arm/v7`.
+
+Run them locally:
+
+```bash
+cargo test
+docker buildx build --load -t homelab-cert:test .
+docker run -d --name hc --add-host=host.docker.internal:host-gateway -p 8765:8080 \
+  -e HOMELAB_CERT_PASSWORD=ci-test-pass homelab-cert:test
+HOOK_HOST=host.docker.internal bash tests/e2e.sh   # needs curl, jq, openssl, python3, unzip
+```
+
 ### Releases
 
 Releasing is one command:
@@ -147,19 +165,21 @@ git tag v1.2.3 && git push origin v1.2.3
 
 `.github/workflows/build.yml` then:
 
-1. Builds the multi-arch image and pushes it to Docker Hub and GHCR, tagged `1.2.3` (and `latest` for stable versions). The tag becomes the version shown in the UI footer.
-2. **Only if that succeeds**, creates a GitHub Release named after the tag, with generated notes: the Docker pull commands, the merged pull requests grouped by label (see `.github/release.yml`), and the commits since the previous tag. Tags containing a hyphen, such as `v1.3.0-rc1`, are marked as pre-releases. Tags that are not versions are ignored.
+1. Runs the **tests** (`.github/workflows/tests.yml`). If they fail, nothing is published.
+2. Builds the multi-arch image and pushes it to Docker Hub and GHCR, tagged `1.2.3` (and `latest` for stable versions). The tag becomes the version shown in the UI footer.
+3. **Only if that succeeds**, creates a GitHub Release named after the tag, with generated notes: the Docker pull commands, the merged pull requests grouped by label (see `.github/release.yml`), and the commits since the previous tag. Tags containing a hyphen, such as `v1.3.0-rc1`, are marked as pre-releases. Tags that are not versions are ignored.
 
 The [Releases page](https://github.com/ameer1234567890/homelab-cert/releases) is the changelog. Label pull requests `security`, `feature`, `bug`, `dependencies` or `documentation` to sort them into sections, or `ignore-for-release` to leave them out.
 
-A manual run of the workflow (with a tag name such as `latest`) builds and pushes the image only. It does not create a release.
+A manual run of the workflow (with a tag name such as `latest`) runs the tests, then builds and pushes the image only. It does not create a release.
 
 Required repository secrets: `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
 
 ### Layout
 
 ```
-src/main.rs      server, crypto, checker, notifications
+src/main.rs      server, crypto, checker, notifications, unit tests
+tests/e2e.sh     end-to-end tests run against the container
 static/index.html   the whole web UI (HTML, CSS and JS in one file)
 Dockerfile       cross-compiling multi-arch build, scratch final image
 docker-compose.yml
