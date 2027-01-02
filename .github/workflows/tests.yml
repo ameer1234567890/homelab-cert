@@ -14,6 +14,7 @@ jobs:
   unit:
     name: Unit tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       -
         name: Check out
@@ -28,6 +29,7 @@ jobs:
   e2e:
     name: End-to-end (container image)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       -
         name: Check out
@@ -69,6 +71,7 @@ jobs:
   cross-build:
     name: Cross-compile arm64 and arm/v7
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       -
         name: Check out

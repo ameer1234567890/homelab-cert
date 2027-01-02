@@ -738,7 +738,7 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read as _, Write as _};
+    use std::io::Read as _;
 
     fn test_state(tag: &str) -> AppState {
         let dir = std::env::temp_dir().join(format!("hc-test-{}-{}", std::process::id(), tag));
@@ -904,9 +904,11 @@ mod tests {
         let st = test_state("regen");
         replace_root(&st, "Old", 1, "ec").unwrap();
         let id = issue(&st, "nas.lan", "", 90, "ec", None).unwrap();
-        let (old_root, old_leaf) = (st.lock().root.clone().unwrap(), cert_of(&st, "nas.lan"));
+        let old_root = st.lock().root.clone().unwrap();
+        let old_leaf = cert_of(&st, "nas.lan");
         replace_root(&st, "New", 2, "ec").unwrap();
-        let (new_root, new_leaf) = (st.lock().root.clone().unwrap(), cert_of(&st, "nas.lan"));
+        let new_root = st.lock().root.clone().unwrap();
+        let new_leaf = cert_of(&st, "nas.lan");
         assert_ne!(old_root.cert, new_root.cert);
         assert_eq!(new_root.name, "New");
         assert_eq!(new_leaf.id, id);
